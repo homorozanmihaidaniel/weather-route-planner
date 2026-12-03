@@ -68,6 +68,7 @@ class MapState(
         LocationServices.getFusedLocationProviderClient(context)
 
     private val busHeadingTracker = BusHeadingTracker()
+    val busPositionInterpolator = BusPositionInterpolator()
 
     val MAPBOX_TOKEN = BuildConfig.MAPBOX_PUBLIC_TOKEN
 
@@ -234,6 +235,8 @@ class MapState(
         filtreState = filtreState.copy(arataAutobuzeLive = activ)
         if (!activ) {
             autobuzSelectat = null
+            busPositionInterpolator.clear()
+            busHeadingTracker.clear()
         } else if (autobuzeLive.isEmpty()) {
             scope.launch {
                 actualizeazaAutobuzeLive()
@@ -247,11 +250,13 @@ class MapState(
                 busRepository.getLiveBuses()
             }
             val listaNoua = busHeadingTracker.resolveHeadings(listaBruta)
+            val nowMs = System.currentTimeMillis()
+            busPositionInterpolator.updateTargets(listaNoua, nowMs, 3_000L)
             autobuzeLive = listaNoua
-            ultimaActualizareAutobuzeMs = System.currentTimeMillis()
+            ultimaActualizareAutobuzeMs = nowMs
             eroareAutobuzeLive = null
             autobuzSelectat?.let { selectat ->
-                autobuzSelectat = listaNoua.find { it.vehicleId == selectat.vehicleId }
+                autobuzSelectat = busPositionInterpolator.sampleVehicleAt(selectat.vehicleId, nowMs)
             }
         } catch (e: CancellationException) {
             throw e

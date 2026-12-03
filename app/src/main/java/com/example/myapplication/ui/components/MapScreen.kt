@@ -101,6 +101,102 @@ private fun parseBusColor(colorHex: String): Color {
     }
 }
 
+private fun renderBusesToStyle(
+    style: Style,
+    autobuze: List<AutobuzLive>,
+    busIconCache: MutableMap<String, android.graphics.Bitmap>
+) {
+    val sursaId = "sursa-autobuze-live"
+    val stratIconId = "strat-autobuze-icon"
+    val stratTextId = "strat-autobuze-text"
+    val legacyCircleId = "strat-autobuze-cerc"
+
+    if (style.styleLayerExists(legacyCircleId)) {
+        style.removeStyleLayer(legacyCircleId)
+    }
+
+    if (autobuze.isNotEmpty()) {
+        autobuze.map { it.culoareHex }.distinct().forEach { colorHex ->
+            val iconId = "bus-icon-${colorHex.uppercase()}"
+            if (!style.hasStyleImage(iconId)) {
+                val bmp = busIconCache.getOrPut(iconId) {
+                    BusIconGenerator.createTopDownBusBitmap(colorHex)
+                }
+                style.addImage(image(iconId, bmp))
+            }
+        }
+
+        val features = autobuze.map { bus ->
+            val iconId = "bus-icon-${bus.culoareHex.uppercase()}"
+            Feature.fromGeometry(Point.fromLngLat(bus.longitudine, bus.latitudine)).apply {
+                addStringProperty("vehicle_id", bus.vehicleId)
+                addStringProperty("route", bus.linie)
+                addStringProperty("color", bus.culoareHex)
+                addStringProperty("icon_id", iconId)
+                addNumberProperty("bearing", bus.directieGrade ?: 0.0)
+            }
+        }
+        val fc = FeatureCollection.fromFeatures(features)
+
+        if (style.styleSourceExists(sursaId)) {
+            style.getSourceAs<com.mapbox.maps.extension.style.sources.generated.GeoJsonSource>(sursaId)
+                ?.featureCollection(fc)
+        } else {
+            style.addSource(geoJsonSource(sursaId) {
+                featureCollection(fc)
+            })
+        }
+
+        if (!style.styleLayerExists(stratIconId)) {
+            style.addLayer(symbolLayer(stratIconId, sursaId) {
+                slot("top")
+                iconImage(Expression.get("icon_id"))
+                iconRotate(Expression.get("bearing"))
+                iconRotationAlignment(IconRotationAlignment.MAP)
+                iconSize(
+                    Expression.interpolate {
+                        linear()
+                        zoom()
+                        stop {
+                            literal(6.0)
+                            literal(0.25)
+                        }
+                        stop {
+                            literal(12.0)
+                            literal(0.48)
+                        }
+                        stop {
+                            literal(15.0)
+                            literal(0.68)
+                        }
+                    }
+                )
+                iconAllowOverlap(true)
+                iconIgnorePlacement(true)
+            })
+        }
+
+        if (!style.styleLayerExists(stratTextId)) {
+            style.addLayer(symbolLayer(stratTextId, sursaId) {
+                slot("top")
+                minZoom(10.0)
+                textField(Expression.get("route"))
+                textColor(android.graphics.Color.WHITE)
+                textHaloColor(android.graphics.Color.BLACK)
+                textHaloWidth(1.5)
+                textSize(9.5)
+                textRotationAlignment(TextRotationAlignment.VIEWPORT)
+                textAllowOverlap(true)
+                textIgnorePlacement(true)
+            })
+        }
+    } else {
+        if (style.styleLayerExists(stratTextId)) style.removeStyleLayer(stratTextId)
+        if (style.styleLayerExists(stratIconId)) style.removeStyleLayer(stratIconId)
+        if (style.styleSourceExists(sursaId)) style.removeStyleSource(sursaId)
+    }
+}
+
 
 @Suppress("COMPOSE_APPLIER_CALL_MISMATCH")
 @Composable
@@ -110,6 +206,8 @@ fun MapScreen(
 ) {
     val context = LocalContext.current
     val focusManager = LocalFocusManager.current
+    val busIconCache = remember { mutableMapOf<String, android.graphics.Bitmap>() }
+    var mapboxMapRef by remember { mutableStateOf<com.mapbox.maps.MapboxMap?>(null) }
 
     // Launcher pentru permisiunea de locatie
     val permissionLauncher = rememberLauncherForActivityResult(
@@ -143,6 +241,41 @@ fun MapScreen(
                 state.actualizeazaAutobuzeLive()
                 delay(3_000L)
             }
+        }
+    }
+
+    // 1a-bis. Animare lină (~30 FPS) a poziției și orientării autobuzelor între actualizări
+    LaunchedEffect(
+        state.filtreState.arataAutobuzeLive,
+        state.tabCurent,
+        state.ultimaActualizareAutobuzeMs,
+        mapboxMapRef
+    ) {
+        val mapboxMap = mapboxMapRef ?: return@LaunchedEffect
+        if (!state.filtreState.arataAutobuzeLive) {
+            mapboxMap.getStyle { style ->
+                renderBusesToStyle(style, emptyList(), busIconCache)
+            }
+            return@LaunchedEffect
+        }
+        if (state.tabCurent != AppTab.HARTA) return@LaunchedEffect
+
+        while (true) {
+            val nowMs = System.currentTimeMillis()
+            val snapshot = state.busPositionInterpolator.snapshotAt(nowMs)
+            val busesToDraw = if (snapshot.isNotEmpty()) snapshot else state.autobuzeLiveVizibile
+            mapboxMap.getStyle { style ->
+                renderBusesToStyle(style, busesToDraw, busIconCache)
+            }
+            state.autobuzSelectat?.let { selectat ->
+                state.busPositionInterpolator.sampleVehicleAt(selectat.vehicleId, nowMs)?.let { updated ->
+                    state.autobuzSelectat = updated
+                }
+            }
+            if (!state.busPositionInterpolator.hasActiveAnimations(nowMs)) {
+                break
+            }
+            delay(33L)
         }
     }
 
@@ -300,7 +433,12 @@ fun MapScreen(
             modifier = Modifier.fillMaxSize(),
             mapViewportState = state.mapViewportState,
             onMapClickListener = { tappedPoint ->
-                val buses = state.autobuzeLiveVizibile
+                val snapshot = state.busPositionInterpolator.snapshotAt(System.currentTimeMillis())
+                val buses = if (state.filtreState.arataAutobuzeLive) {
+                    if (snapshot.isNotEmpty()) snapshot else state.autobuzeLiveVizibile
+                } else {
+                    emptyList()
+                }
                 if (buses.isNotEmpty()) {
                     val zoom = state.mapViewportState.cameraState?.zoom ?: 13.0
                     val hitRadiusMeters = when {
@@ -337,6 +475,7 @@ fun MapScreen(
             // Efect pentru setup si RainViewer
             // Efect pentru setup si locatia mea
             MapEffect(Unit) { mapView ->
+                mapboxMapRef = mapView.mapboxMap
                 mapView.location.updateSettings {
                     enabled = true
                     pulsingEnabled = true
@@ -758,99 +897,15 @@ fun MapScreen(
                 }
             }
 
-            // Efect pentru Autobuze Live (Târgu Mureș) - autobuz privit de sus rotit pe direcția de mers
-            val busIconCache = remember { mutableMapOf<String, android.graphics.Bitmap>() }
-            MapEffect(state.autobuzeLiveVizibile) { mapView ->
+            // Efect pentru Autobuze Live (Târgu Mureș) - inițializare stil / comutare filtru
+            MapEffect(state.filtreState.arataAutobuzeLive) { mapView ->
                 mapView.mapboxMap.getStyle { style ->
-                    val sursaId = "sursa-autobuze-live"
-                    val stratIconId = "strat-autobuze-icon"
-                    val stratTextId = "strat-autobuze-text"
-                    val legacyCircleId = "strat-autobuze-cerc"
-                    val autobuze = state.autobuzeLiveVizibile
-
-                    if (style.styleLayerExists(legacyCircleId)) {
-                        style.removeStyleLayer(legacyCircleId)
-                    }
-
-                    if (autobuze.isNotEmpty()) {
-                        autobuze.map { it.culoareHex }.distinct().forEach { colorHex ->
-                            val iconId = "bus-icon-${colorHex.uppercase()}"
-                            if (!style.hasStyleImage(iconId)) {
-                                val bmp = busIconCache.getOrPut(iconId) {
-                                    BusIconGenerator.createTopDownBusBitmap(colorHex)
-                                }
-                                style.addImage(image(iconId, bmp))
-                            }
-                        }
-
-                        val features = autobuze.map { bus ->
-                            val iconId = "bus-icon-${bus.culoareHex.uppercase()}"
-                            Feature.fromGeometry(Point.fromLngLat(bus.longitudine, bus.latitudine)).apply {
-                                addStringProperty("vehicle_id", bus.vehicleId)
-                                addStringProperty("route", bus.linie)
-                                addStringProperty("color", bus.culoareHex)
-                                addStringProperty("icon_id", iconId)
-                                addNumberProperty("bearing", bus.directieGrade ?: 0.0)
-                            }
-                        }
-                        val fc = FeatureCollection.fromFeatures(features)
-
-                        if (style.styleSourceExists(sursaId)) {
-                            style.getSourceAs<com.mapbox.maps.extension.style.sources.generated.GeoJsonSource>(sursaId)
-                                ?.featureCollection(fc)
-                        } else {
-                            style.addSource(geoJsonSource(sursaId) {
-                                featureCollection(fc)
-                            })
-                        }
-
-                        if (!style.styleLayerExists(stratIconId)) {
-                            style.addLayer(symbolLayer(stratIconId, sursaId) {
-                                slot("top")
-                                iconImage(Expression.get("icon_id"))
-                                iconRotate(Expression.get("bearing"))
-                                iconRotationAlignment(IconRotationAlignment.MAP)
-                                iconSize(
-                                    Expression.interpolate {
-                                        linear()
-                                        zoom()
-                                        stop {
-                                            literal(6.0)
-                                            literal(0.25)
-                                        }
-                                        stop {
-                                            literal(12.0)
-                                            literal(0.48)
-                                        }
-                                        stop {
-                                            literal(15.0)
-                                            literal(0.68)
-                                        }
-                                    }
-                                )
-                                iconAllowOverlap(true)
-                                iconIgnorePlacement(true)
-                            })
-                        }
-
-                        if (!style.styleLayerExists(stratTextId)) {
-                            style.addLayer(symbolLayer(stratTextId, sursaId) {
-                                slot("top")
-                                minZoom(10.0)
-                                textField(Expression.get("route"))
-                                textColor(android.graphics.Color.WHITE)
-                                textHaloColor(android.graphics.Color.BLACK)
-                                textHaloWidth(1.5)
-                                textSize(9.5)
-                                textRotationAlignment(TextRotationAlignment.VIEWPORT)
-                                textAllowOverlap(true)
-                                textIgnorePlacement(true)
-                            })
-                        }
+                    if (!state.filtreState.arataAutobuzeLive) {
+                        renderBusesToStyle(style, emptyList(), busIconCache)
                     } else {
-                        if (style.styleLayerExists(stratTextId)) style.removeStyleLayer(stratTextId)
-                        if (style.styleLayerExists(stratIconId)) style.removeStyleLayer(stratIconId)
-                        if (style.styleSourceExists(sursaId)) style.removeStyleSource(sursaId)
+                        val snapshot = state.busPositionInterpolator.snapshotAt(System.currentTimeMillis())
+                        val buses = if (snapshot.isNotEmpty()) snapshot else state.autobuzeLiveVizibile
+                        renderBusesToStyle(style, buses, busIconCache)
                     }
                 }
             }
