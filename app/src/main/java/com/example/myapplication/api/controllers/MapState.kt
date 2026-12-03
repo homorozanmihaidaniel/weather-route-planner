@@ -13,6 +13,7 @@ import com.example.myapplication.application.interfaces.*
 import com.example.myapplication.application.services.*
 import com.example.myapplication.domain.entities.AlertaMeteo
 import com.example.myapplication.domain.entities.AppTab
+import com.example.myapplication.domain.entities.AutobuzLive
 import com.example.myapplication.domain.entities.FiltreState
 import com.example.myapplication.domain.entities.LocatieFavorita
 import com.example.myapplication.domain.entities.RadarFrame
@@ -60,7 +61,8 @@ class MapState(
     val safeZoneManager: ISafeZoneManager = SafeZoneManagerImpl(),
     val drivingSimulator: IDrivingSimulator = DrivingSimulatorImpl(),
     val routeWeatherScanner: IRouteWeatherScanner = RouteWeatherScannerImpl(weatherRepository),
-    val tomTomRepository: ITomTomIncidentRepository = TomTomIncidentRepositoryImpl()
+    val tomTomRepository: ITomTomIncidentRepository = TomTomIncidentRepositoryImpl(),
+    val busRepository: IBusRepository = TransportLocalBusRepositoryImpl()
 ) {
     private val fusedLocationClient: FusedLocationProviderClient =
         LocationServices.getFusedLocationProviderClient(context)
@@ -119,6 +121,12 @@ class MapState(
     var filtreState by mutableStateOf(FiltreState())
     var showFilterDialog by mutableStateOf(false)
     var ultimeleGeometriiRute by mutableStateOf<List<LineString>>(emptyList())
+
+    // Autobuze Live (Transport Local Târgu Mureș)
+    var autobuzeLive by mutableStateOf<List<AutobuzLive>>(emptyList())
+    var autobuzSelectat by mutableStateOf<AutobuzLive?>(null)
+    var ultimaActualizareAutobuzeMs by mutableStateOf<Long?>(null)
+    var eroareAutobuzeLive by mutableStateOf<String?>(null)
 
     init {
         actualizeazaRainbowSnapshot()
@@ -217,6 +225,54 @@ class MapState(
     val alerteNoapteVizibile: List<AlertaMeteo>
         get() = if (filtreState.arataTranzitieZiNoapte) alerteNoapte else emptyList()
 
+    val autobuzeLiveVizibile: List<AutobuzLive>
+        get() = if (filtreState.arataAutobuzeLive) autobuzeLive else emptyList()
+
+    fun comutaFiltruAutobuze(activ: Boolean) {
+        filtreState = filtreState.copy(arataAutobuzeLive = activ)
+        if (!activ) {
+            autobuzSelectat = null
+        } else if (autobuzeLive.isEmpty()) {
+            scope.launch {
+                actualizeazaAutobuzeLive()
+            }
+        }
+    }
+
+    suspend fun actualizeazaAutobuzeLive() {
+        try {
+            val listaNoua = withContext(Dispatchers.IO) {
+                busRepository.getLiveBuses()
+            }
+            autobuzeLive = listaNoua
+            ultimaActualizareAutobuzeMs = System.currentTimeMillis()
+            eroareAutobuzeLive = null
+            autobuzSelectat?.let { selectat ->
+                autobuzSelectat = listaNoua.find { it.vehicleId == selectat.vehicleId }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            eroareAutobuzeLive = e.message ?: "Eroare conexiune autobuze"
+        }
+    }
+
+    fun centreazaPeAutobuze() {
+        val punctCentru = if (autobuzeLive.isNotEmpty()) {
+            val avgLat = autobuzeLive.map { it.latitudine }.average()
+            val avgLon = autobuzeLive.map { it.longitudine }.average()
+            Point.fromLngLat(avgLon, avgLat)
+        } else {
+            Point.fromLngLat(24.5574, 46.5424)
+        }
+        mapViewportState.setCameraOptions(
+            CameraOptions.Builder()
+                .center(punctCentru)
+                .zoom(13.0)
+                .build()
+        )
+    }
+
     fun comutaFiltruIncidente(activ: Boolean) {
         filtreState = filtreState.copy(arataIncidenteTrafic = activ)
         if (activ && toateIncidenteleTomTom.isEmpty() && ultimeleGeometriiRute.isNotEmpty()) {
@@ -227,6 +283,14 @@ class MapState(
     fun sincronizeazaDupaSchimbareFiltre() {
         if (filtreState.arataIncidenteTrafic && toateIncidenteleTomTom.isEmpty() && ultimeleGeometriiRute.isNotEmpty()) {
             incarcaIncidenteTomTom(ultimeleGeometriiRute)
+        }
+        if (filtreState.arataAutobuzeLive && autobuzeLive.isEmpty()) {
+            scope.launch {
+                actualizeazaAutobuzeLive()
+            }
+        }
+        if (!filtreState.arataAutobuzeLive) {
+            autobuzSelectat = null
         }
     }
 
@@ -644,9 +708,10 @@ fun rememberMapState(
     favoritesRepository: IFavoritesRepository = remember(context) { SharedPrefsFavoritesRepository(context) },
     routeRepository: IRouteRepository = remember { MapboxRouteRepositoryImpl() },
     geocodingRepository: IGeocodingRepository = remember(context) { AndroidGeocodingRepositoryImpl(context) },
+    busRepository: IBusRepository = remember { TransportLocalBusRepositoryImpl() },
     coroutineScope: CoroutineScope = rememberCoroutineScope()
 ): MapState {
-    return remember(mapViewportState, searchHistoryRepository, weatherRepository, favoritesRepository, routeRepository, geocodingRepository, coroutineScope, context) {
+    return remember(mapViewportState, searchHistoryRepository, weatherRepository, favoritesRepository, routeRepository, geocodingRepository, busRepository, coroutineScope, context) {
         MapState(
             mapViewportState = mapViewportState,
             context = context,
@@ -655,7 +720,8 @@ fun rememberMapState(
             favoritesRepository = favoritesRepository,
             routeRepository = routeRepository,
             geocodingRepository = geocodingRepository,
-            scope = coroutineScope
+            scope = coroutineScope,
+            busRepository = busRepository
         )
     }
 }

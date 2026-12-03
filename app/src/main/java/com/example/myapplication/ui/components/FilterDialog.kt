@@ -76,6 +76,7 @@ fun FilterDialog(
                     OutlinedButton(
                         onClick = {
                             state.filtreState = state.filtreState.cuToateActive(false)
+                            state.sincronizeazaDupaSchimbareFiltre()
                         },
                         modifier = Modifier.weight(1f),
                         contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp)
@@ -363,6 +364,46 @@ fun FilterDialog(
                             checked = state.filtreState.arataMiezulNoptii,
                             onCheckedChange = { activ ->
                                 state.filtreState = state.filtreState.copy(arataMiezulNoptii = activ)
+                            }
+                        )
+                    }
+                }
+
+                // 8. AUTOBUZE LIVE (TRANSPORT LOCAL)
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(Icons.Default.DirectionsBus, contentDescription = null, tint = Color(0xFF0D9488))
+                            Column {
+                                Text(
+                                    text = "Autobuze Live (Târgu Mureș)",
+                                    fontWeight = FontWeight.Bold,
+                                    style = MaterialTheme.typography.bodyMedium
+                                )
+                                Text(
+                                    text = "Pozițiile GPS în timp real de pe live.transportlocal.ro",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = Color.Gray
+                                )
+                            }
+                        }
+                        Switch(
+                            checked = state.filtreState.arataAutobuzeLive,
+                            onCheckedChange = { activ ->
+                                state.comutaFiltruAutobuze(activ)
                             }
                         )
                     }

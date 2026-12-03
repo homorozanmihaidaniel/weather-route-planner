@@ -28,6 +28,8 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.example.myapplication.application.services.SunCalculator
 import com.example.myapplication.api.controllers.MapState
+import com.mapbox.geojson.Feature
+import com.mapbox.geojson.FeatureCollection
 import com.mapbox.geojson.LineString
 import com.mapbox.geojson.Point
 import com.mapbox.maps.Style
@@ -36,8 +38,11 @@ import com.mapbox.maps.extension.compose.MapEffect
 import com.mapbox.maps.extension.compose.MapboxMap
 import com.mapbox.maps.extension.compose.annotation.ViewAnnotation
 import com.mapbox.maps.viewannotation.geometry
+import com.mapbox.maps.extension.style.expressions.generated.Expression
 import com.mapbox.maps.extension.style.layers.addLayer
+import com.mapbox.maps.extension.style.layers.generated.circleLayer
 import com.mapbox.maps.extension.style.layers.generated.rasterLayer
+import com.mapbox.maps.extension.style.layers.generated.symbolLayer
 import com.mapbox.maps.extension.style.sources.addSource
 import com.mapbox.maps.extension.style.sources.generated.rasterSource
 import com.mapbox.maps.plugin.locationcomponent.location
@@ -53,8 +58,13 @@ import com.mapbox.maps.extension.style.layers.generated.fillLayer
 import com.mapbox.maps.extension.style.sources.getSourceAs
 import com.mapbox.maps.viewannotation.annotationAnchor
 import kotlinx.coroutines.*
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Locale
 import com.example.myapplication.domain.entities.AlertaMeteo
+import com.example.myapplication.domain.entities.AppTab
+import com.example.myapplication.domain.entities.AutobuzLive
 
 fun getRepresentativeWeather(puncteVreme: List<AlertaMeteo>): String {
     if (puncteVreme.isEmpty()) return "Cer senin"
@@ -65,6 +75,26 @@ fun getRepresentativeWeather(puncteVreme: List<AlertaMeteo>): String {
         }
     }
     return "Cer senin"
+}
+
+private fun formatBusTimestamp(timestampUtc: String?): String? {
+    if (timestampUtc.isNullOrBlank()) return null
+    return try {
+        val instant = Instant.parse(timestampUtc)
+        DateTimeFormatter.ofPattern("HH:mm:ss")
+            .withZone(ZoneId.systemDefault())
+            .format(instant)
+    } catch (_: Exception) {
+        null
+    }
+}
+
+private fun parseBusColor(colorHex: String): Color {
+    return try {
+        Color(android.graphics.Color.parseColor(colorHex))
+    } catch (_: Exception) {
+        Color(0xFF1976D2)
+    }
 }
 
 
@@ -99,6 +129,16 @@ fun MapScreen(
             state.umbraNoapte = SunCalculator.calculeazaUmbra(-18.0)   // Noapte deplină
             state.actualizeazaMiezulNoptii()
             delay(15_000L)
+        }
+    }
+
+    // 1a. Polling autobuze live (https://live.transportlocal.ro/journeys.json) la fiecare 3 secunde
+    LaunchedEffect(state.filtreState.arataAutobuzeLive, state.tabCurent) {
+        if (state.filtreState.arataAutobuzeLive && state.tabCurent == AppTab.HARTA) {
+            while (true) {
+                state.actualizeazaAutobuzeLive()
+                delay(3_000L)
+            }
         }
     }
 
@@ -255,6 +295,40 @@ fun MapScreen(
         MapboxMap(
             modifier = Modifier.fillMaxSize(),
             mapViewportState = state.mapViewportState,
+            onMapClickListener = { tappedPoint ->
+                val buses = state.autobuzeLiveVizibile
+                if (buses.isNotEmpty()) {
+                    val zoom = state.mapViewportState.cameraState?.zoom ?: 13.0
+                    val hitRadiusMeters = when {
+                        zoom >= 15.0 -> 45.0
+                        zoom >= 13.0 -> 110.0
+                        zoom >= 11.0 -> 300.0
+                        else -> 1200.0
+                    }
+                    var nearestBus: AutobuzLive? = null
+                    var minDist = Double.MAX_VALUE
+                    for (bus in buses) {
+                        val d = TurfMeasurement.distance(
+                            tappedPoint,
+                            Point.fromLngLat(bus.longitudine, bus.latitudine),
+                            TurfConstants.UNIT_METERS
+                        )
+                        if (d < minDist) {
+                            minDist = d
+                            nearestBus = bus
+                        }
+                    }
+                    if (nearestBus != null && minDist <= hitRadiusMeters) {
+                        state.autobuzSelectat = nearestBus
+                        true
+                    } else {
+                        state.autobuzSelectat = null
+                        false
+                    }
+                } else {
+                    false
+                }
+            }
         ) {
             // Efect pentru setup si RainViewer
             // Efect pentru setup si locatia mea
@@ -680,6 +754,151 @@ fun MapScreen(
                 }
             }
 
+            // Efect pentru Autobuze Live (Târgu Mureș)
+            MapEffect(state.autobuzeLiveVizibile) { mapView ->
+                mapView.mapboxMap.getStyle { style ->
+                    val sursaId = "sursa-autobuze-live"
+                    val stratCercId = "strat-autobuze-cerc"
+                    val stratTextId = "strat-autobuze-text"
+                    val autobuze = state.autobuzeLiveVizibile
+
+                    if (autobuze.isNotEmpty()) {
+                        val features = autobuze.map { bus ->
+                            Feature.fromGeometry(Point.fromLngLat(bus.longitudine, bus.latitudine)).apply {
+                                addStringProperty("vehicle_id", bus.vehicleId)
+                                addStringProperty("route", bus.linie)
+                                addStringProperty("color", bus.culoareHex)
+                            }
+                        }
+                        val fc = FeatureCollection.fromFeatures(features)
+
+                        if (style.styleSourceExists(sursaId)) {
+                            style.getSourceAs<com.mapbox.maps.extension.style.sources.generated.GeoJsonSource>(sursaId)
+                                ?.featureCollection(fc)
+                        } else {
+                            style.addSource(geoJsonSource(sursaId) {
+                                featureCollection(fc)
+                            })
+                        }
+
+                        if (!style.styleLayerExists(stratCercId)) {
+                            style.addLayer(circleLayer(stratCercId, sursaId) {
+                                slot("top")
+                                circleColor(Expression.get("color"))
+                                circleRadius(12.0)
+                                circleStrokeColor(android.graphics.Color.WHITE)
+                                circleStrokeWidth(2.0)
+                            })
+                        }
+
+                        if (!style.styleLayerExists(stratTextId)) {
+                            style.addLayer(symbolLayer(stratTextId, sursaId) {
+                                slot("top")
+                                minZoom(9.0)
+                                textField(Expression.get("route"))
+                                textColor(android.graphics.Color.WHITE)
+                                textSize(10.5)
+                                textAllowOverlap(true)
+                                textIgnorePlacement(true)
+                            })
+                        }
+                    } else {
+                        if (style.styleLayerExists(stratTextId)) style.removeStyleLayer(stratTextId)
+                        if (style.styleLayerExists(stratCercId)) style.removeStyleLayer(stratCercId)
+                        if (style.styleSourceExists(sursaId)) style.removeStyleSource(sursaId)
+                    }
+                }
+            }
+
+            // Callout pentru autobuzul selectat
+            val autobuzSelectat = if (state.filtreState.arataAutobuzeLive) state.autobuzSelectat else null
+            if (autobuzSelectat != null) {
+                ViewAnnotation(
+                    options = viewAnnotationOptions {
+                        geometry(Point.fromLngLat(autobuzSelectat.longitudine, autobuzSelectat.latitudine))
+                        allowOverlap(true)
+                        annotationAnchor {
+                            anchor(ViewAnnotationAnchor.BOTTOM)
+                        }
+                    }
+                ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Card(
+                            shape = RoundedCornerShape(12.dp),
+                            colors = CardDefaults.cardColors(containerColor = Color.White),
+                            elevation = CardDefaults.cardElevation(defaultElevation = 6.dp)
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Surface(
+                                        shape = RoundedCornerShape(6.dp),
+                                        color = parseBusColor(autobuzSelectat.culoareHex)
+                                    ) {
+                                        Text(
+                                            text = "Linia ${autobuzSelectat.linie}",
+                                            color = Color.White,
+                                            fontWeight = FontWeight.Bold,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                    Text(
+                                        text = autobuzSelectat.vehicleId,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = Color.DarkGray,
+                                        style = MaterialTheme.typography.labelMedium
+                                    )
+                                    Icon(
+                                        imageVector = Icons.Default.Close,
+                                        contentDescription = "Închide detalii autobuz",
+                                        tint = Color.Gray,
+                                        modifier = Modifier
+                                            .size(16.dp)
+                                            .clickable { state.autobuzSelectat = null }
+                                    )
+                                }
+
+                                autobuzSelectat.destinatie?.let { dest ->
+                                    Text(
+                                        text = dest,
+                                        color = Color.Black,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                }
+
+                                autobuzSelectat.statieCurenta?.let { statie ->
+                                    Text(
+                                        text = "Stație: $statie",
+                                        color = Color.DarkGray,
+                                        style = MaterialTheme.typography.labelSmall
+                                    )
+                                }
+
+                                val detailsParts = buildList {
+                                    autobuzSelectat.vitezaKmh?.let { add("${it.toInt()} km/h") }
+                                    formatBusTimestamp(autobuzSelectat.timestampUtc)?.let { add("Ora: $it") }
+                                }
+                                if (detailsParts.isNotEmpty()) {
+                                    Text(
+                                        text = detailsParts.joinToString(" • "),
+                                        color = Color.Gray,
+                                        style = MaterialTheme.typography.labelSmall
+                                    )
+                                }
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(14.dp))
+                    }
+                }
+            }
+
             // Pin indicator pe linia Miezului Nopții (la Ecuator)
             if (state.filtreState.arataMiezulNoptii) {
                 ViewAnnotation(
@@ -1052,6 +1271,55 @@ fun MapScreen(
                                 color = Color(0xFF1976D2)
                             )
                         }
+                    }
+                }
+            }
+
+            // Pill status Autobuze Live (Târgu Mureș) - click pentru centrare pe autobuze
+            if (state.filtreState.arataAutobuzeLive && !state.baraEsteFocusata) {
+                Surface(
+                    onClick = { state.centreazaPeAutobuze() },
+                    modifier = Modifier
+                        .padding(horizontal = 16.dp, vertical = 4.dp),
+                    shape = RoundedCornerShape(20.dp),
+                    color = Color.White.copy(alpha = 0.94f),
+                    shadowElevation = 4.dp
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        val isOnline = state.autobuzeLive.isNotEmpty()
+                        Box(
+                            modifier = Modifier
+                                .size(8.dp)
+                                .background(
+                                    color = when {
+                                        isOnline -> Color(0xFF16A34A)
+                                        state.eroareAutobuzeLive != null -> Color(0xFFDC2626)
+                                        else -> Color(0xFFF59E0B)
+                                    },
+                                    shape = CircleShape
+                                )
+                        )
+                        Icon(
+                            imageVector = Icons.Default.DirectionsBus,
+                            contentDescription = "Autobuze live",
+                            tint = Color(0xFF0D9488),
+                            modifier = Modifier.size(16.dp)
+                        )
+                        val busLabel = when {
+                            isOnline -> "${state.autobuzeLive.size} autobuze live • Târgu Mureș"
+                            state.eroareAutobuzeLive != null -> "Autobuze live: reconectare..."
+                            else -> "Se încarcă autobuzele live..."
+                        }
+                        Text(
+                            text = busLabel,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color.Black
+                        )
                     }
                 }
             }

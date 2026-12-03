@@ -11,7 +11,7 @@ class FiltreStateTest {
         val filtre = FiltreState()
         assertTrue(filtre.toateFiltreleActive)
         assertTrue(filtre.areFiltreActive)
-        assertEquals(7, filtre.numarFiltreActive)
+        assertEquals(8, filtre.numarFiltreActive)
         assertTrue(filtre.arataAlerteMeteo)
         assertTrue(filtre.arataIncidenteTrafic)
         assertTrue(filtre.arataTraficTraseu)
@@ -19,6 +19,7 @@ class FiltreStateTest {
         assertTrue(filtre.arataRadarPrecipitatii)
         assertTrue(filtre.arataUmbreZiNoapte)
         assertTrue(filtre.arataMiezulNoptii)
+        assertTrue(filtre.arataAutobuzeLive)
     }
 
     @Test
@@ -34,6 +35,7 @@ class FiltreStateTest {
         assertFalse(filtre.arataRadarPrecipitatii)
         assertFalse(filtre.arataUmbreZiNoapte)
         assertFalse(filtre.arataMiezulNoptii)
+        assertFalse(filtre.arataAutobuzeLive)
     }
 
     @Test
@@ -42,7 +44,7 @@ class FiltreStateTest {
         val activated = deactivated.cuToateActive(true)
         assertTrue(activated.toateFiltreleActive)
         assertTrue(activated.areFiltreActive)
-        assertEquals(7, activated.numarFiltreActive)
+        assertEquals(8, activated.numarFiltreActive)
     }
 
     @Test
@@ -57,6 +59,6 @@ class FiltreStateTest {
         assertFalse(filtre.arataAlerteMeteo)
         assertTrue(filtre.arataIncidenteTrafic)
         assertTrue(filtre.arataMiezulNoptii)
-        assertEquals(6, filtre.numarFiltreActive)
+        assertEquals(7, filtre.numarFiltreActive)
     }
 }

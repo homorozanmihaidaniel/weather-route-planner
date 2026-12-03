@@ -20,15 +20,20 @@ data class FiltreState(
     val arataUmbreZiNoapte: Boolean = true,
 
     // 7. Linie & Zonă Ora 00:00 (Miezul Nopții / Anul Nou pe glob)
-    val arataMiezulNoptii: Boolean = true
+    val arataMiezulNoptii: Boolean = true,
+
+    // 8. Autobuze Live (Transport Local Târgu Mureș)
+    val arataAutobuzeLive: Boolean = true
 ) {
     val areFiltreActive: Boolean
         get() = arataAlerteMeteo || arataIncidenteTrafic || arataTraficTraseu ||
-                arataTranzitieZiNoapte || arataRadarPrecipitatii || arataUmbreZiNoapte || arataMiezulNoptii
+                arataTranzitieZiNoapte || arataRadarPrecipitatii || arataUmbreZiNoapte ||
+                arataMiezulNoptii || arataAutobuzeLive
 
     val toateFiltreleActive: Boolean
         get() = arataAlerteMeteo && arataIncidenteTrafic &&
-                arataTraficTraseu && arataTranzitieZiNoapte && arataRadarPrecipitatii && arataUmbreZiNoapte && arataMiezulNoptii
+                arataTraficTraseu && arataTranzitieZiNoapte && arataRadarPrecipitatii &&
+                arataUmbreZiNoapte && arataMiezulNoptii && arataAutobuzeLive
 
     val numarFiltreActive: Int
         get() {
@@ -40,10 +45,11 @@ data class FiltreState(
             if (arataRadarPrecipitatii) count++
             if (arataUmbreZiNoapte) count++
             if (arataMiezulNoptii) count++
+            if (arataAutobuzeLive) count++
             return count
         }
 
-    val totalCategorii: Int = 7
+    val totalCategorii: Int = 8
 
     fun cuToateActive(activ: Boolean): FiltreState {
         return FiltreState(
@@ -53,7 +59,8 @@ data class FiltreState(
             arataTranzitieZiNoapte = activ,
             arataRadarPrecipitatii = activ,
             arataUmbreZiNoapte = activ,
-            arataMiezulNoptii = activ
+            arataMiezulNoptii = activ,
+            arataAutobuzeLive = activ
         )
     }
 }
