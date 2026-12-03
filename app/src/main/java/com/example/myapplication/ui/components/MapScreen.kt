@@ -39,10 +39,14 @@ import com.mapbox.maps.extension.compose.MapboxMap
 import com.mapbox.maps.extension.compose.annotation.ViewAnnotation
 import com.mapbox.maps.viewannotation.geometry
 import com.mapbox.maps.extension.style.expressions.generated.Expression
+import com.mapbox.maps.extension.style.image.addImage
+import com.mapbox.maps.extension.style.image.image
 import com.mapbox.maps.extension.style.layers.addLayer
 import com.mapbox.maps.extension.style.layers.generated.circleLayer
 import com.mapbox.maps.extension.style.layers.generated.rasterLayer
 import com.mapbox.maps.extension.style.layers.generated.symbolLayer
+import com.mapbox.maps.extension.style.layers.properties.generated.IconRotationAlignment
+import com.mapbox.maps.extension.style.layers.properties.generated.TextRotationAlignment
 import com.mapbox.maps.extension.style.sources.addSource
 import com.mapbox.maps.extension.style.sources.generated.rasterSource
 import com.mapbox.maps.plugin.locationcomponent.location
@@ -754,20 +758,39 @@ fun MapScreen(
                 }
             }
 
-            // Efect pentru Autobuze Live (Târgu Mureș)
+            // Efect pentru Autobuze Live (Târgu Mureș) - autobuz privit de sus rotit pe direcția de mers
+            val busIconCache = remember { mutableMapOf<String, android.graphics.Bitmap>() }
             MapEffect(state.autobuzeLiveVizibile) { mapView ->
                 mapView.mapboxMap.getStyle { style ->
                     val sursaId = "sursa-autobuze-live"
-                    val stratCercId = "strat-autobuze-cerc"
+                    val stratIconId = "strat-autobuze-icon"
                     val stratTextId = "strat-autobuze-text"
+                    val legacyCircleId = "strat-autobuze-cerc"
                     val autobuze = state.autobuzeLiveVizibile
 
+                    if (style.styleLayerExists(legacyCircleId)) {
+                        style.removeStyleLayer(legacyCircleId)
+                    }
+
                     if (autobuze.isNotEmpty()) {
+                        autobuze.map { it.culoareHex }.distinct().forEach { colorHex ->
+                            val iconId = "bus-icon-${colorHex.uppercase()}"
+                            if (!style.hasStyleImage(iconId)) {
+                                val bmp = busIconCache.getOrPut(iconId) {
+                                    BusIconGenerator.createTopDownBusBitmap(colorHex)
+                                }
+                                style.addImage(image(iconId, bmp))
+                            }
+                        }
+
                         val features = autobuze.map { bus ->
+                            val iconId = "bus-icon-${bus.culoareHex.uppercase()}"
                             Feature.fromGeometry(Point.fromLngLat(bus.longitudine, bus.latitudine)).apply {
                                 addStringProperty("vehicle_id", bus.vehicleId)
                                 addStringProperty("route", bus.linie)
                                 addStringProperty("color", bus.culoareHex)
+                                addStringProperty("icon_id", iconId)
+                                addNumberProperty("bearing", bus.directieGrade ?: 0.0)
                             }
                         }
                         val fc = FeatureCollection.fromFeatures(features)
@@ -781,30 +804,52 @@ fun MapScreen(
                             })
                         }
 
-                        if (!style.styleLayerExists(stratCercId)) {
-                            style.addLayer(circleLayer(stratCercId, sursaId) {
+                        if (!style.styleLayerExists(stratIconId)) {
+                            style.addLayer(symbolLayer(stratIconId, sursaId) {
                                 slot("top")
-                                circleColor(Expression.get("color"))
-                                circleRadius(12.0)
-                                circleStrokeColor(android.graphics.Color.WHITE)
-                                circleStrokeWidth(2.0)
+                                iconImage(Expression.get("icon_id"))
+                                iconRotate(Expression.get("bearing"))
+                                iconRotationAlignment(IconRotationAlignment.MAP)
+                                iconSize(
+                                    Expression.interpolate {
+                                        linear()
+                                        zoom()
+                                        stop {
+                                            literal(6.0)
+                                            literal(0.25)
+                                        }
+                                        stop {
+                                            literal(12.0)
+                                            literal(0.48)
+                                        }
+                                        stop {
+                                            literal(15.0)
+                                            literal(0.68)
+                                        }
+                                    }
+                                )
+                                iconAllowOverlap(true)
+                                iconIgnorePlacement(true)
                             })
                         }
 
                         if (!style.styleLayerExists(stratTextId)) {
                             style.addLayer(symbolLayer(stratTextId, sursaId) {
                                 slot("top")
-                                minZoom(9.0)
+                                minZoom(10.0)
                                 textField(Expression.get("route"))
                                 textColor(android.graphics.Color.WHITE)
-                                textSize(10.5)
+                                textHaloColor(android.graphics.Color.BLACK)
+                                textHaloWidth(1.5)
+                                textSize(9.5)
+                                textRotationAlignment(TextRotationAlignment.VIEWPORT)
                                 textAllowOverlap(true)
                                 textIgnorePlacement(true)
                             })
                         }
                     } else {
                         if (style.styleLayerExists(stratTextId)) style.removeStyleLayer(stratTextId)
-                        if (style.styleLayerExists(stratCercId)) style.removeStyleLayer(stratCercId)
+                        if (style.styleLayerExists(stratIconId)) style.removeStyleLayer(stratIconId)
                         if (style.styleSourceExists(sursaId)) style.removeStyleSource(sursaId)
                     }
                 }

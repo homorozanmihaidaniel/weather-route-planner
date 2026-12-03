@@ -67,6 +67,8 @@ class MapState(
     private val fusedLocationClient: FusedLocationProviderClient =
         LocationServices.getFusedLocationProviderClient(context)
 
+    private val busHeadingTracker = BusHeadingTracker()
+
     val MAPBOX_TOKEN = BuildConfig.MAPBOX_PUBLIC_TOKEN
 
     // Rute alternative si selectie
@@ -241,9 +243,10 @@ class MapState(
 
     suspend fun actualizeazaAutobuzeLive() {
         try {
-            val listaNoua = withContext(Dispatchers.IO) {
+            val listaBruta = withContext(Dispatchers.IO) {
                 busRepository.getLiveBuses()
             }
+            val listaNoua = busHeadingTracker.resolveHeadings(listaBruta)
             autobuzeLive = listaNoua
             ultimaActualizareAutobuzeMs = System.currentTimeMillis()
             eroareAutobuzeLive = null
